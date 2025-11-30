@@ -248,7 +248,7 @@ class DataAnalysisSession:
         if not os.path.exists(self.config.data_dir):
             os.makedirs(self.config.data_dir)
 
-    async def send_message(self, message: str, files: Optional[List[Dict]] = None) -> str:
+    async def send_message(self, message: str, files: Optional[List[Dict]] = None):
         """
         Send a message to the session and get the response.
         """
@@ -263,22 +263,12 @@ class DataAnalysisSession:
         inputs = {
             "messages": [HumanMessage(content=message)],
         }
+
         
-        config = {"configurable": {"thread_id": self.session_id}}
-        
-        final_response = ""
-        
-        # Stream the execution
-        async for event in self.agent.astream(inputs, config=config):
-            # Handle different stream events if needed
-            for key, value in event.items():
-                print(f"[Stream] Event from node: {key}:{value}")
-                if key == "agent":
-                    last_msg = value.get("messages", [])[-1]
-                    if isinstance(last_msg, BaseMessage):
-                        final_response = last_msg.content
-        
-        return final_response
+        # Run the agent using ainvoke
+        result = await self.agent.ainvoke(inputs)
+
+        return result["messages"]
 
     def _upload_file(self, name: str, content: Optional[bytes] = None) -> str:
         """Upload a file to the execution cwd."""
@@ -322,7 +312,7 @@ async def handle_data_analysis(state):
     response_text = await _session.send_message(last_message.content)
     
     return {
-        "messages": [HumanMessage(content=response_text)]
+        "messages": state["messages"] + response_text
     }
 
 # Build a wrapper graph for the dev server entry point
@@ -343,7 +333,7 @@ memory = MemorySaver()
 
 def make_graph(config: RunnableConfig):  
     # 根据配置动态构建图  
-    return builder.compile(checkpointer=memory)
+    return builder.compile()
 async def main():
     """
     Main entry point for testing.
