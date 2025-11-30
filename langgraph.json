@@ -1,6 +1,6 @@
 {
   "dependencies": ["."],
   "graphs": {
-    "contract": "./agent.py:graph"
+    "contract": "./agent.py:make_graph"
   }
 }
