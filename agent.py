@@ -26,9 +26,19 @@ from langgraph.graph import END
 from deepagents.graph import create_deep_agent
 from deepagents.backends.filesystem import FilesystemBackend
 
+import pymysql
+from pymysql.cursors import DictCursor
+
 # Configuration
 os.environ["OPENAI_API_BASE"] = "http://10.1.30.1:18080/v1"
 os.environ["OPENAI_API_KEY"] = "dummy"
+
+# Database Configuration
+DB_HOST = os.getenv("DB_HOST", "10.0.101.76")
+DB_USER = os.getenv("DB_USER", "root")
+DB_PASSWORD = os.getenv("DB_PASSWORD", "Clypg@1357!!!")
+DB_PORT = int(os.getenv("DB_PORT", 3306))
+DB_NAME = "writing_structured_data"
 
 # Default Paths
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -36,105 +46,99 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 CACHE_DIR = os.path.join(BASE_DIR, "cache")
 
 
-def get_excel_info(file_path: str) -> str:
+def get_db_connection():
+    """Create a database connection."""
+    return pymysql.connect(
+        host=DB_HOST,
+        user=DB_USER,
+        password=DB_PASSWORD,
+        port=DB_PORT,
+        database=DB_NAME,
+        cursorclass=DictCursor
+    )
+
+
+def get_all_tables() -> str:
     """
-    Get information about an Excel file, including sheet names and column headers.
+    Show all tables in the database.
     
-    Args:
-        file_path: The path to the Excel file.
-        
     Returns:
-        A string containing the sheet names and their corresponding column headers.
+        A list of table names.
     """
     try:
-        # Check if file exists
-        if not os.path.exists(file_path):
-            return f"Error: File '{file_path}' not found."
-            
-        xl = pd.ExcelFile(file_path)
-        info = []
-        for sheet_name in xl.sheet_names:
-            df = xl.parse(sheet_name, nrows=0)
-            columns = df.columns.tolist()
-            info.append(f"Sheet: '{sheet_name}'\nColumns: {', '.join(columns)}")
-        return "\n\n".join(info)
+        conn = get_db_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(f"SHOW TABLES FROM {DB_NAME}")
+            tables = cursor.fetchall()
+            # Extract table names from the result dicts
+            table_names = [list(row.values())[0] for row in tables]
+            return f"Tables in {DB_NAME}:\n" + "\n".join(table_names)
     except Exception as e:
-        return f"Error reading Excel file: {str(e)}"
+        return f"Error fetching tables: {str(e)}"
+    finally:
+        if 'conn' in locals() and conn.open:
+            conn.close()
 
 
-def read_excel_head(file_path: str, sheet_name: str, n_rows: int = 5) -> str:
+def get_table_definition(table_name: str) -> str:
     """
-    Read the first few rows of an Excel sheet to understand its structure.
+    Get the CREATE TABLE statement for a specific table.
     
     Args:
-        file_path: The path to the Excel file.
-        sheet_name: The name of the sheet to read.
-        n_rows: The number of rows to read (default: 5).
+        table_name: The name of the table.
         
     Returns:
-        A markdown table representation of the first n_rows.
+        The CREATE TABLE statement.
     """
     try:
-        if not os.path.exists(file_path):
-            return f"Error: File '{file_path}' not found."
-            
-        df = pd.read_excel(file_path, sheet_name=sheet_name, nrows=n_rows, header=None)
-        return df.to_markdown(index=False)
+        conn = get_db_connection()
+        with conn.cursor() as cursor:
+            # Validate table name to prevent SQL injection (basic check)
+            if not table_name.isidentifier() and not table_name.replace('.', '').isidentifier():
+                 return f"Error: Invalid table name '{table_name}'"
+
+            cursor.execute(f"SHOW CREATE TABLE {DB_NAME}.{table_name}")
+            result = cursor.fetchone()
+            if result:
+                return f"Table Definition for '{table_name}':\n{result['Create Table']}"
+            return f"Table '{table_name}' not found."
     except Exception as e:
-        return f"Error reading Excel head: {str(e)}"
+        return f"Error fetching table definition: {str(e)}"
+    finally:
+        if 'conn' in locals() and conn.open:
+            conn.close()
 
 
-def get_file_path(filename: str) -> str:
+def run_sql_query(query: str) -> str:
     """
-    Get the full path of a file in the data directory.
+    Execute a SQL query and return the results.
     
     Args:
-        filename: The name of the file.
+        query: The SQL query to execute.
         
     Returns:
-        The full absolute path of the file if it exists in the data directory.
+        The query results as a formatted string or markdown table.
     """
-    # Securely resolve the path
     try:
-        # Normalize paths
-        base_path = os.path.abspath(DATA_DIR)
-        full_path = os.path.abspath(os.path.join(base_path, filename))
-        
-        # Check if the resolved path is within the base path (prevent directory traversal)
-        if not full_path.startswith(base_path):
-            return f"Error: Access denied. File must be within {DATA_DIR}."
-            
-        if not os.path.exists(full_path):
-            return f"Error: File '{filename}' not found in data directory."
-            
-        return full_path
-    except Exception as e:
-        return f"Error resolving file path: {str(e)}"
+        # Basic safety check - only allow SELECT for analysis
+        if not query.strip().upper().startswith("SELECT") and not query.strip().upper().startswith("SHOW") and not query.strip().upper().startswith("DESCRIBE"):
+             return "Error: Only SELECT, SHOW, and DESCRIBE queries are allowed for analysis."
 
-
-def run_python_code(code: str) -> str:
-    """
-    Execute Python code and return the output.
-    
-    Args:
-        code: The Python code to execute.
-        
-    Returns:
-        The stdout and stderr captured from the execution.
-    """
-    stdout_capture = io.StringIO()
-    stderr_capture = io.StringIO()
-    
-    try:
-        with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
-            exec(code, globals())
-        output = stdout_capture.getvalue()
-        error = stderr_capture.getvalue()
-        if error:
-            return f"Output:\n{output}\n\nError:\n{error}"
-        return output if output else "Code executed successfully (no output)."
+        conn = get_db_connection()
+        with conn.cursor() as cursor:
+            cursor.execute(query)
+            results = cursor.fetchall()
+            
+            if not results:
+                return "Query executed successfully. No results returned."
+                
+            df = pd.DataFrame(results)
+            return df.to_markdown(index=False)
     except Exception as e:
-        return f"Error executing code: {str(e)}\n\nTraceback:\n{traceback.format_exc()}"
+        return f"Error executing SQL query: {str(e)}"
+    finally:
+        if 'conn' in locals() and conn.open:
+            conn.close()
 
 
 def run_shell_command(command: str) -> str:
@@ -214,24 +218,23 @@ class DataAnalysisSession:
             temperature=0,
         )
         
-        system_prompt = """You are a data analysis agent. You can read files, write code, and analyze data.
+        system_prompt = """你是一个数据分析智能体。你可以访问 MySQL 数据库来回答用户的问题。
         
-        Follow this analysis workflow:
-        Instruction: Use the `write_todos` tool to plan and track the following steps. Update the todo list status as you progress.
-        1. Locate Excel file based on the question. Use `get_file_path` to find the full path.
-        2. Get all sheet info and headers for the Excel file using `get_excel_info`.
-        3. Analyze which sheets and columns are relevant to the user's question.
-        4. Analyze which row the data starts from for each sheet. Use `read_excel_head` to inspect the first few rows if needed.
-        5. Generate Python code to calculate based on the analysis. Use `run_python_code` to execute it.
-        6. Evaluate if the calculation result is relevant to the user input.
-        7. Provide a summary.
+        
+        请遵循以下分析流程：
+        指令：使用 `write_todos` 工具来规划和跟踪以下步骤。随着进展更新待办事项列表的状态。
+        1. 理解用户的问题，并使用 `write_todos` 进行拆解。
+        2. 使用 `get_all_tables` 识别相关表，并使用 `get_table_definition` 获取其详细信息。
+        3. 分析表结构，特别是 COMMENT（注释），以决定是使用单表查询还是多表关联查询。
+        4. 使用 `run_sql_query` 构建并执行 SQL 查询以获取结果。
+        5. 分析结果并向用户提供总结。
         """
         
         # Create the agent
         self.agent = create_deep_agent(
             model=self.model,
             backend=self.backend,
-            tools=[get_excel_info, get_file_path, read_excel_head, run_python_code, run_shell_command],
+            tools=[get_all_tables, get_table_definition, run_sql_query, run_shell_command],
             system_prompt=system_prompt
         )
         
@@ -338,23 +341,22 @@ async def main():
     """
     Main entry point for testing.
     """
-    print("Starting Data Analysis Session (Deep Agent with Tools)...")
+    print("Starting Data Analysis Session (Deep Agent with Database Tools)...")
     
     config = AppSessionConfig(
-        session_id="test_session_deep_006",
+        session_id="test_session_db_001",
         workspace_base=os.path.join(BASE_DIR, "sessions")
     )
     session = DataAnalysisSession(config)
     
-    # Ensure test file exists in DATA_DIR
-    test_file_name = "工信局测试集.xlsx"
-    
-    query = f"对于属于服装零售行业类型中的单位，本年 1 - 本月零售额降低最多的单位是哪个？"
+    # Test query
+    query = "Show me the tables in the database and tell me what columns are in the first table."
     response = await session.send_message(query)
     print(f"\n[Response]:\n{response}")
     
     session.stop()
 
+# langgraph dev --host 0.0.0.0 --port 22204 
 if __name__ == "__main__":
     try:
         asyncio.run(main())
